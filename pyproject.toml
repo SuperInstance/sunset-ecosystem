@@ -5,6 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "sunset-ecosystem"
 version = "0.1.0"
+readme = "README.md"
 description = "Trinity-architecture agent ecosystem: ethos (metal), pathos (human), logos (code). Agents sunset with dignity and seed the next generation."
 requires-python = ">=3.10"
 license = {text = "MIT"}
@@ -17,6 +18,11 @@ classifiers = [
     "Programming Language :: Python :: 3.10",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
+
+[project.urls]
+Homepage = "https://github.com/SuperInstance/sunset-ecosystem"
+Repository = "https://github.com/SuperInstance/sunset-ecosystem"
+Issues = "https://github.com/SuperInstance/sunset-ecosystem/issues"
 
 [project.optional-dependencies]
 gpu = ["torch", "numpy", "scipy"]
