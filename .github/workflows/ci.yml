@@ -5,6 +5,9 @@ on:
   pull_request:
     branches: [main, master]
 
+permissions:
+  contents: read
+
 jobs:
   ci:
     uses: SuperInstance/agent-operations/.github/workflows/python-ci.yml@master

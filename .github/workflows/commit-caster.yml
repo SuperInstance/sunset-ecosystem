@@ -4,6 +4,9 @@ on:
     branches: ['**']
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   cast:
     runs-on: ubuntu-latest
