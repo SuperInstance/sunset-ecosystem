@@ -1,50 +1,103 @@
+# Commit-Caster — forwards every commit on a branch to the fleet gateway.
+#
+# What this workflow protects: the fleet's commit feed. A commit that is
+# never forwarded is a commit the fleet never sees, so this job posts to
+# the gateway and signs the payload.
+#
+# The defect this file carried until now: the payload was assembled out of
+# values that had been interpolated straight into a shell string. The file
+# list is a JSON array, so the interpolation put this on the command line:
+#
+#   --argjson files "[".github/workflows/code-review-personas.yml"]"
+#
+# The shell reads that as three pieces — "[", the path, "]" — and hands jq
+# the string "[.github/workflows/code-review-personas.yml]", which is not
+# JSON. jq answered "invalid JSON text passed to --argjson" and the job
+# died with exit code 2 before it ever reached the gateway. The same shape
+# of bug was waiting in the commit message, which is arbitrary user text:
+# one quote in it would break the shell the same way.
+#
+# The fix is to stop interpolating into shell source. Every value now
+# arrives as an environment variable, which the runner hands over as an
+# opaque string, and the shell only ever sees "$FILES" — no second pass of
+# quote removal, no chance of a word splitting, and the file list is
+# computed in the same shell that consumes it instead of being carried
+# across a step boundary in a form that has to be re-parsed.
+#
+# House rules this file obeys: the runner is ubuntu-24.04; the token is
+# read-only (contents: read) because this job reads the tree and posts to
+# an external gateway with its own secret; the checkout is pinned to a tag
+# whose release exists (actions/checkout@v7 — the v4 this file used is
+# deprecated and the runner was already force-running it on Node 24).
 name: Commit-Caster
+
 on:
   push:
     branches: ['**']
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   cast:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 2
 
       - name: Extract commit metadata
         id: meta
+        env:
+          REPO: ${{ github.repository }}
+          COMMIT_SHA: ${{ github.sha }}
+          COMMIT_AUTHOR: ${{ github.event.head_commit.author.name }}
+          COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
+          COMMIT_BRANCH: ${{ github.ref_name }}
+          COMMIT_TIMESTAMP: ${{ github.event.head_commit.timestamp }}
         run: |
-          echo "repo=${{ github.repository }}" >> $GITHUB_OUTPUT
-          echo "commit=${{ github.sha }}" >> $GITHUB_OUTPUT
-          echo "author=${{ github.event.head_commit.author.name }}" >> $GITHUB_OUTPUT
+          echo "repo=$REPO" >> $GITHUB_OUTPUT
+          echo "commit=$COMMIT_SHA" >> $GITHUB_OUTPUT
+          echo "author=$COMMIT_AUTHOR" >> $GITHUB_OUTPUT
           {
             echo "message<<COMMIT_CASTER_EOF"
-            echo "${{ github.event.head_commit.message }}"
+            echo "$COMMIT_MESSAGE"
             echo "COMMIT_CASTER_EOF"
           } >> $GITHUB_OUTPUT
-          echo "branch=${{ github.ref_name }}" >> $GITHUB_OUTPUT
-          echo "timestamp=${{ github.event.head_commit.timestamp }}" >> $GITHUB_OUTPUT
-          files=$(git diff-tree --no-commit-id --name-only -r ${{ github.sha }} | jq -R . | jq -sc .)
-          echo "files=$files" >> $GITHUB_OUTPUT
+          echo "branch=$COMMIT_BRANCH" >> $GITHUB_OUTPUT
+          echo "timestamp=$COMMIT_TIMESTAMP" >> $GITHUB_OUTPUT
 
       - name: Send to fleet
+        env:
+          REPO: ${{ steps.meta.outputs.repo }}
+          COMMIT_SHA: ${{ steps.meta.outputs.commit }}
+          COMMIT_AUTHOR: ${{ steps.meta.outputs.author }}
+          COMMIT_MESSAGE: ${{ steps.meta.outputs.message }}
+          COMMIT_BRANCH: ${{ steps.meta.outputs.branch }}
+          COMMIT_TIMESTAMP: ${{ steps.meta.outputs.timestamp }}
+          FLEET_WEBHOOK_SECRET: ${{ secrets.FLEET_WEBHOOK_SECRET }}
+          FLEET_GATEWAY_URL: ${{ secrets.FLEET_GATEWAY_URL }}
         run: |
+          # The file list is a JSON array, so it is built here, in the shell
+          # that consumes it, and handed to jq as one quoted argument.
+          files=$(git diff-tree --no-commit-id --name-only -r "$COMMIT_SHA" | jq -R . | jq -sc .)
+
           payload=$(jq -n \
-            --arg repo "${{ steps.meta.outputs.repo }}" \
-            --arg commit "${{ steps.meta.outputs.commit }}" \
-            --arg author "${{ steps.meta.outputs.author }}" \
-            --arg message "${{ steps.meta.outputs.message }}" \
-            --arg branch "${{ steps.meta.outputs.branch }}" \
-            --arg timestamp "${{ steps.meta.outputs.timestamp }}" \
-            --argjson files "${{ steps.meta.outputs.files }}" \
+            --arg repo "$REPO" \
+            --arg commit "$COMMIT_SHA" \
+            --arg author "$COMMIT_AUTHOR" \
+            --arg message "$COMMIT_MESSAGE" \
+            --arg branch "$COMMIT_BRANCH" \
+            --arg timestamp "$COMMIT_TIMESTAMP" \
+            --argjson files "$files" \
             '{repo: $repo, commit: $commit, author: $author, message: $message, branch: $branch, timestamp: $timestamp, files: $files}')
 
-          signature=$(echo -n "$payload" | openssl dgst -sha256 -hmac "${{ secrets.FLEET_WEBHOOK_SECRET }}" | awk '{print $2}')
+          signature=$(echo -n "$payload" | openssl dgst -sha256 -hmac "$FLEET_WEBHOOK_SECRET" | awk '{print $2}')
 
           curl -sf -X POST \
             -H "Content-Type: application/json" \
             -H "X-Commit-Caster-Signature: sha256=$signature" \
             -d "$payload" \
-            "${{ secrets.FLEET_GATEWAY_URL }}/i2i/commit" || echo "Fleet gateway unreachable, queued for retry"
+            "$FLEET_GATEWAY_URL/i2i/commit" || echo "Fleet gateway unreachable, queued for retry"
